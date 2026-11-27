@@ -1,0 +1,18 @@
+# Build outputs
+build/
+*.apk
+*.dex
+
+# Keystore (never commit private keys)
+*.keystore
+
+# Generated source files
+src/com/freellmapi/app/R.java
+
+# Native libraries and large server bundle (rebuilt automatically via scripts/)
+lib/
+assets/server-bundle.zip
+
+# OS / Editor files
+.DS_Store
+*.log

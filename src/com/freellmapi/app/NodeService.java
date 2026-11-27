@@ -7,20 +7,21 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -30,6 +31,10 @@ public class NodeService extends Service {
     private static final String TAG = "FreeLLMAPI-Service";
     private static final String CHANNEL_ID = "freellmapi_service_channel";
     private static final int NOTIFICATION_ID = 3001;
+
+    // Shared in-process diagnostics so MainActivity displays real startup stage/errors
+    public static volatile String currentStage = "Initializing service...";
+    public static volatile String lastErrorLine = "";
 
     private PowerManager.WakeLock wakeLock;
     private Process nodeProcess;
@@ -48,12 +53,15 @@ public class NodeService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
             Log.i(TAG, "Restart action received, killing existing node process...");
+            currentStage = "Restarting local server...";
+            lastErrorLine = "";
             killExistingNode();
             isRunning = false;
         }
 
         if (!isRunning || nodeProcess == null) {
             isRunning = true;
+            lastErrorLine = "";
             processThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -62,6 +70,8 @@ public class NodeService extends Service {
                         startNodeServer();
                     } catch (Exception e) {
                         Log.e(TAG, "Failed to run Node server", e);
+                        lastErrorLine = "Service error: " + e.getMessage();
+                        currentStage = "Startup failed";
                     } finally {
                         isRunning = false;
                     }
@@ -81,8 +91,6 @@ public class NodeService extends Service {
                 } catch (Throwable ignored) {}
                 nodeProcess = null;
             }
-
-            // Also kill any orphaned libnode.so processes owned by this user
             try {
                 Runtime.getRuntime().exec(new String[]{"pkill", "-9", "-f", "libnode.so"}).waitFor();
             } catch (Throwable ignored) {}
@@ -104,18 +112,26 @@ public class NodeService extends Service {
         File indexJs = new File(appDir, "server/dist/index.js");
 
         if (!indexJs.exists() || lastVersion != currentVersion) {
+            currentStage = "Unpacking server bundle (first run)...";
             Log.i(TAG, "Extracting server-bundle.zip to " + appDir.getAbsolutePath());
             if (appDir.exists()) {
                 deleteRecursive(appDir);
             }
             appDir.mkdirs();
 
-            InputStream is = getAssets().open("server-bundle.zip");
+            InputStream is = new BufferedInputStream(getAssets().open("server-bundle.zip"), 65536);
             ZipInputStream zis = new ZipInputStream(is);
             ZipEntry entry;
-            byte[] buffer = new byte[8192];
+            byte[] buffer = new byte[65536];
+            int fileCount = 0;
+            String canonicalAppDir = appDir.getCanonicalPath() + File.separator;
+
             while ((entry = zis.getNextEntry()) != null) {
                 File targetFile = new File(appDir, entry.getName());
+                if (!targetFile.getCanonicalPath().startsWith(canonicalAppDir)
+                        && !targetFile.getCanonicalPath().equals(appDir.getCanonicalPath())) {
+                    throw new SecurityException("Blocked zip path traversal: " + entry.getName());
+                }
                 if (entry.isDirectory()) {
                     targetFile.mkdirs();
                 } else {
@@ -123,12 +139,16 @@ public class NodeService extends Service {
                     if (parent != null && !parent.exists()) {
                         parent.mkdirs();
                     }
-                    FileOutputStream fos = new FileOutputStream(targetFile);
+                    BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(targetFile), 65536);
                     int count;
                     while ((count = zis.read(buffer)) != -1) {
-                        fos.write(buffer, 0, count);
+                        bos.write(buffer, 0, count);
                     }
-                    fos.close();
+                    bos.close();
+                    fileCount++;
+                    if (fileCount % 250 == 0) {
+                        currentStage = "Unpacking runtime (" + fileCount + " files)...";
+                    }
                 }
                 zis.closeEntry();
             }
@@ -136,7 +156,7 @@ public class NodeService extends Service {
             is.close();
 
             prefs.edit().putLong("installed_version", currentVersion).apply();
-            Log.i(TAG, "Extraction complete.");
+            Log.i(TAG, "Extraction complete (" + fileCount + " files).");
         }
     }
 
@@ -152,6 +172,23 @@ public class NodeService extends Service {
         fileOrDir.delete();
     }
 
+    private String getOrCreateEncryptionKey() {
+        SharedPreferences prefs = getSharedPreferences("freellmapi_prefs", MODE_PRIVATE);
+        String key = prefs.getString("device_encryption_key", null);
+        if (key != null && key.length() == 64) {
+            return key;
+        }
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b & 0xff));
+        }
+        key = sb.toString();
+        prefs.edit().putString("device_encryption_key", key).apply();
+        return key;
+    }
+
     private void startNodeServer() {
         try {
             killExistingNode();
@@ -159,24 +196,30 @@ public class NodeService extends Service {
             String nativeDir = getApplicationInfo().nativeLibraryDir;
             File nodeBin = new File(nativeDir, "libnode.so");
             if (!nodeBin.exists()) {
-                Log.e(TAG, "libnode.so not found at: " + nodeBin.getAbsolutePath());
+                lastErrorLine = "Missing runtime binary: " + nodeBin.getAbsolutePath();
+                currentStage = "Runtime binary missing";
+                Log.e(TAG, lastErrorLine);
                 return;
             }
             nodeBin.setExecutable(true);
 
             File workingDir = new File(getFilesDir(), "app/server");
+            File cacheDir = getCacheDir();
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+
+            currentStage = "Booting Node.js gateway...";
             ProcessBuilder pb = new ProcessBuilder(nodeBin.getAbsolutePath(), "dist/index.js");
             pb.directory(workingDir);
-
-            // CRITICAL FIX: Merge stderr into stdout so pipe buffers never fill up and deadlock!
             pb.redirectErrorStream(true);
 
             Map<String, String> env = pb.environment();
             env.put("PORT", "3001");
             env.put("HOST", "0.0.0.0");
             env.put("NODE_ENV", "production");
+            env.put("ENCRYPTION_KEY", getOrCreateEncryptionKey());
             env.put("HOME", getFilesDir().getAbsolutePath());
-            env.put("FREEAPI_DB_PATH", new File(getFilesDir(), "freeapi.db").getAbsolutePath());
+            env.put("TMPDIR", cacheDir.getAbsolutePath());
+            env.put("FREEAPI_DB_PATH", new File(getFilesDir(), "data/freeapi.db").getAbsolutePath());
             env.put("CLIENT_DIST", new File(getFilesDir(), "app/client/dist").getAbsolutePath());
             env.put("LD_LIBRARY_PATH", nativeDir);
             env.put("PATH", nativeDir + ":/system/bin");
@@ -186,17 +229,33 @@ public class NodeService extends Service {
 
             updateNotification("FreeLLMAPI running on http://127.0.0.1:3001");
 
-            // Continuously drain stdout and stderr (merged) in real time
             BufferedReader reader = new BufferedReader(new InputStreamReader(nodeProcess.getInputStream()));
             String line;
             while ((line = reader.readLine()) != null) {
                 Log.i(TAG, "[Node] " + line);
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty()) {
+                    if (trimmed.contains("Database initialized")) {
+                        currentStage = "Database initialized, loading providers...";
+                    } else if (trimmed.contains("Server running on")) {
+                        currentStage = "Gateway ready, opening dashboard...";
+                    } else if (trimmed.contains("Error") || trimmed.contains("CANNOT LINK") || trimmed.contains("ERR_") || trimmed.contains("Failed to start")) {
+                        lastErrorLine = trimmed;
+                    } else {
+                        lastErrorLine = trimmed;
+                    }
+                }
             }
 
             int exitCode = nodeProcess.waitFor();
             Log.i(TAG, "Node process exited with code " + exitCode);
+            if (exitCode != 0) {
+                currentStage = "Server exited (code " + exitCode + ")";
+            }
         } catch (Exception e) {
             Log.e(TAG, "Error executing node process", e);
+            lastErrorLine = "Exec error: " + e.getMessage();
+            currentStage = "Server launch error";
         } finally {
             isRunning = false;
             nodeProcess = null;
@@ -240,7 +299,7 @@ public class NodeService extends Service {
             builder = new Notification.Builder(this);
         }
 
-        return builder.setContentTitle("FreeLLMAPI Mobile")
+        return builder.setContentTitle("FreeLLMAPI Mobile Version")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(pendingIntent)

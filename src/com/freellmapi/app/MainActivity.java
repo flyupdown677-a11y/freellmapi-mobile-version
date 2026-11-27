@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private View loadingView;
     private TextView statusText;
+    private TextView subStatusText;
     private Button btnRetry;
     private Handler handler;
     private volatile boolean isServerReady = false;
@@ -38,6 +39,7 @@ public class MainActivity extends Activity {
         webView = findViewById(R.id.webview);
         loadingView = findViewById(R.id.loading_view);
         statusText = findViewById(R.id.status_text);
+        subStatusText = findViewById(R.id.sub_status_text);
         btnRetry = findViewById(R.id.btn_retry);
         handler = new Handler(Looper.getMainLooper());
 
@@ -76,7 +78,11 @@ public class MainActivity extends Activity {
 
     private void restartServer() {
         isServerReady = false;
+        isPolling = false;
         statusText.setText("Restarting FreeLLMAPI Server...");
+        if (subStatusText != null) {
+            subStatusText.setText("Initializing local AI gateway at http://localhost:3001");
+        }
         startServerService(true);
         startPolling();
     }
@@ -125,7 +131,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 int attempts = 0;
-                while (!isServerReady && attempts < 90) {
+                while (!isServerReady && attempts < 180) {
                     attempts++;
                     try {
                         URL url = new URL(TARGET_URL);
@@ -137,7 +143,6 @@ public class MainActivity extends Activity {
                         int code = conn.getResponseCode();
                         conn.disconnect();
 
-                        // Any HTTP response means the local server is listening and healthy
                         if (code >= 200 && code < 500) {
                             isServerReady = true;
                             isPolling = false;
@@ -152,11 +157,18 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {}
 
                     final int currentAttempt = attempts;
+                    final String stage = NodeService.currentStage;
+                    final String errLine = NodeService.lastErrorLine;
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
                             if (statusText != null) {
-                                statusText.setText("Starting FreeLLMAPI Server (" + currentAttempt + "s)...");
+                                statusText.setText(stage + " (" + currentAttempt + "s)");
+                            }
+                            if (subStatusText != null && errLine != null && !errLine.isEmpty() && stage.contains("exited")) {
+                                subStatusText.setText(errLine);
+                            } else if (subStatusText != null) {
+                                subStatusText.setText("Initializing local AI gateway at http://localhost:3001");
                             }
                             if (currentAttempt >= 12 && btnRetry != null) {
                                 btnRetry.setVisibility(View.VISIBLE);

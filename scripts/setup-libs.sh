@@ -5,36 +5,52 @@ PROJ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 LIB_DIR="$PROJ_DIR/lib/arm64-v8a"
 
+rm -rf "$LIB_DIR"
 mkdir -p "$LIB_DIR"
 
-echo "=== Copying Node.js binary and runtime libraries from $PREFIX ==="
+echo "=== Copying and patching Node.js native libraries from $PREFIX ==="
 
 if [[ ! -f "$PREFIX/bin/node" ]]; then
   echo "Error: node binary not found in $PREFIX/bin" >&2
   exit 1
 fi
 
+# Android PackageManager ONLY extracts files matching `lib*.so` from lib/<abi>/.
+# Any library with a version suffix like `.so.3` or `.so.79` is silently ignored
+# at install time. Rename versioned libraries to `lib*<ver>.so` and patch both
+# DT_SONAME and DT_NEEDED plus RPATH='$ORIGIN' using patchelf.
 cp "$PREFIX/bin/node" "$LIB_DIR/libnode.so"
-patchelf --set-rpath '$ORIGIN' "$LIB_DIR/libnode.so"
+cp "$PREFIX/lib/libz.so.1" "$LIB_DIR/libz1.so"
+cp "$PREFIX/lib/libcares.so" "$LIB_DIR/libcares.so"
+cp "$PREFIX/lib/libsqlite3.so" "$LIB_DIR/libsqlite3.so"
+cp "$PREFIX/lib/libffi.so" "$LIB_DIR/libffi.so"
+cp "$PREFIX/lib/libcrypto.so.3" "$LIB_DIR/libcrypto3.so"
+cp "$PREFIX/lib/libssl.so.3" "$LIB_DIR/libssl3.so"
+cp "$PREFIX/lib/libicui18n.so.79" "$LIB_DIR/libicui18n79.so"
+cp "$PREFIX/lib/libicuuc.so.79" "$LIB_DIR/libicuuc79.so"
+cp "$PREFIX/lib/libicudata.so.79" "$LIB_DIR/libicudata79.so"
+cp "$PREFIX/lib/libc++_shared.so" "$LIB_DIR/libc++_shared.so"
 
-# Copy required dependencies
-LIBS=(
-  "libc++_shared.so"
-  "libcares.so"
-  "libcrypto.so.3"
-  "libssl.so.3"
-  "libsqlite3.so"
-  "libsqlite3.so.0"
-  "libffi.so"
-  "libicui18n.so.79"
-  "libicuuc.so.79"
-  "libz.so.1"
-)
+chmod 755 "$LIB_DIR"/*.so
 
-for lib in "${LIBS[@]}"; do
-  if [[ -f "$PREFIX/lib/$lib" ]]; then
-    cp "$PREFIX/lib/$lib" "$LIB_DIR/"
-  fi
+for f in "$LIB_DIR"/*.so; do
+  patchelf --set-rpath '$ORIGIN' "$f"
+done
+
+patchelf --set-soname libz1.so "$LIB_DIR/libz1.so"
+patchelf --set-soname libcrypto3.so "$LIB_DIR/libcrypto3.so"
+patchelf --set-soname libssl3.so "$LIB_DIR/libssl3.so"
+patchelf --set-soname libicui18n79.so "$LIB_DIR/libicui18n79.so"
+patchelf --set-soname libicuuc79.so "$LIB_DIR/libicuuc79.so"
+patchelf --set-soname libicudata79.so "$LIB_DIR/libicudata79.so"
+
+for f in "$LIB_DIR"/*.so; do
+  patchelf --replace-needed libz.so.1 libz1.so "$f"
+  patchelf --replace-needed libcrypto.so.3 libcrypto3.so "$f"
+  patchelf --replace-needed libssl.so.3 libssl3.so "$f"
+  patchelf --replace-needed libicui18n.so.79 libicui18n79.so "$f"
+  patchelf --replace-needed libicuuc.so.79 libicuuc79.so "$f"
+  patchelf --replace-needed libicudata.so.79 libicudata79.so "$f"
 done
 
 echo "=== Libraries successfully set up in $LIB_DIR ==="

@@ -10,22 +10,46 @@ if [[ ! -d "$SOURCE_DIR" ]]; then
   exit 1
 fi
 
-echo "=== Preparing server bundle from $SOURCE_DIR ==="
+echo "=== Preparing standalone server bundle from $SOURCE_DIR ==="
 mkdir -p "$PROJ_DIR/assets"
-
 rm -f "$PROJ_DIR/assets/server-bundle.zip"
 
-cd "$SOURCE_DIR"
+TMP_PROD="${TMPDIR:-/tmp}/freellmapi-bundle-build"
+rm -rf "$TMP_PROD"
+mkdir -p "$TMP_PROD/server" "$TMP_PROD/client"
 
-echo "Adding .env to bundle..."
-zip -j "$PROJ_DIR/assets/server-bundle.zip" .env
+# Extract only runtime production dependencies for @freellmapi/server (skipping monorepo devDeps & optional sharp)
+node -e '
+const fs = require("fs");
+const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const deps = Object.fromEntries(
+  Object.entries(pkg.dependencies || {}).filter(([k]) => !k.startsWith("@freellmapi/"))
+);
+fs.writeFileSync(process.argv[2], JSON.stringify({
+  name: "@freellmapi/server-prod",
+  version: pkg.version || "0.2.1",
+  type: "module",
+  dependencies: deps
+}, null, 2));
+' "$SOURCE_DIR/server/package.json" "$TMP_PROD/server/package.json"
 
-echo "Adding server and client dist..."
-zip -r "$PROJ_DIR/assets/server-bundle.zip" \
-  server/dist \
-  server/node_modules \
-  client/dist \
-  -x "*/node_modules/.cache/*"
+echo "Installing standalone server production dependencies..."
+(cd "$TMP_PROD/server" && npm install --omit=dev --no-audit --no-fund --prefer-offline)
+
+# Never ship a personal ENCRYPTION_KEY in a public bundle; the server
+# automatically generates a unique per-device key beside the database.
+cat << 'EOF' > "$TMP_PROD/.env"
+PORT=3001
+HOST=0.0.0.0
+EOF
+cp -r "$SOURCE_DIR/server/dist" "$TMP_PROD/server/dist"
+cp -r "$SOURCE_DIR/client/dist" "$TMP_PROD/client/dist"
+
+# Remove TypeScript source maps and declaration files to speed up first-launch Android extraction
+find "$TMP_PROD" -type f \( -name "*.js.map" -o -name "*.d.ts" -o -name "*.d.ts.map" \) -delete
+
+cd "$TMP_PROD"
+zip -r -q "$PROJ_DIR/assets/server-bundle.zip" .
 
 echo "Bundle prepared successfully at $PROJ_DIR/assets/server-bundle.zip"
 ls -lh "$PROJ_DIR/assets/server-bundle.zip"

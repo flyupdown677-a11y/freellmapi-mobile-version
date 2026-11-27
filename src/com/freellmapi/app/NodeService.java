@@ -176,6 +176,8 @@ public class NodeService extends Service {
             env.put("HOST", "0.0.0.0");
             env.put("NODE_ENV", "production");
             env.put("HOME", getFilesDir().getAbsolutePath());
+            env.put("FREEAPI_DB_PATH", new File(getFilesDir(), "freeapi.db").getAbsolutePath());
+            env.put("CLIENT_DIST", new File(getFilesDir(), "app/client/dist").getAbsolutePath());
             env.put("LD_LIBRARY_PATH", nativeDir);
             env.put("PATH", nativeDir + ":/system/bin");
 

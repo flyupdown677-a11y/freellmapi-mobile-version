@@ -16,7 +16,15 @@ rm -f "$PROJ_DIR/assets/server-bundle.zip"
 
 TMP_PROD="${TMPDIR:-/tmp}/freellmapi-bundle-build"
 rm -rf "$TMP_PROD"
-mkdir -p "$TMP_PROD/server" "$TMP_PROD/client"
+mkdir -p "$TMP_PROD/server" "$TMP_PROD/client" "$TMP_PROD/etc/tls/certs" "$TMP_PROD/etc/tls/engines-3" "$TMP_PROD/etc/tls/ossl-modules"
+
+PREFIX_DIR="${PREFIX:-/data/data/com.termux/files/usr}"
+if [[ -f "$PREFIX_DIR/etc/tls/openssl.cnf" ]]; then
+  cp "$PREFIX_DIR/etc/tls/openssl.cnf" "$TMP_PROD/etc/tls/openssl.cnf"
+fi
+if [[ -f "$PREFIX_DIR/etc/tls/cert.pem" ]]; then
+  cp "$PREFIX_DIR/etc/tls/cert.pem" "$TMP_PROD/etc/tls/cert.pem"
+fi
 
 # Extract only runtime production dependencies for @freellmapi/server (skipping monorepo devDeps & optional sharp)
 node -e '

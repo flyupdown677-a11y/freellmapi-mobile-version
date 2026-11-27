@@ -53,5 +53,32 @@ for f in "$LIB_DIR"/*.so; do
   patchelf --replace-needed libicudata.so.79 libicudata79.so "$f"
 done
 
+echo "=== Scrubbing host-app hardcoded paths from native binaries ==="
+python3 - "$LIB_DIR" << 'PY'
+import glob, os, sys
+
+lib_dir = sys.argv[1]
+replacements = [
+    (b"/data/data/ai.antigem/files/usr", b"/nonexistent/freellmapi_sandbox"),
+    (b"/data/data/ai.antigem/files/home", b"/nonexistent/freellmapi_userhome"),
+]
+for old, new in replacements:
+    assert len(old) == len(new), f"Length mismatch: {len(old)} != {len(new)}"
+
+for path in sorted(glob.glob(os.path.join(lib_dir, "*.so"))):
+    with open(path, "rb") as f:
+        data = f.read()
+    changed = False
+    for old, new in replacements:
+        if old in data:
+            data = data.replace(old, new)
+            changed = True
+    assert b"antigem" not in data, f"Remaining antigem string in {path}"
+    if changed:
+        with open(path, "wb") as f:
+            f.write(data)
+        print(f"Scrubbed host paths from {os.path.basename(path)}")
+PY
+
 echo "=== Libraries successfully set up in $LIB_DIR ==="
 ls -lh "$LIB_DIR"

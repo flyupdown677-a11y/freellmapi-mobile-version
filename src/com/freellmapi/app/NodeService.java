@@ -207,6 +207,14 @@ public class NodeService extends Service {
             File cacheDir = getCacheDir();
             if (!cacheDir.exists()) cacheDir.mkdirs();
 
+            File tlsDir = new File(getFilesDir(), "app/etc/tls");
+            File certsDir = new File(tlsDir, "certs");
+            File enginesDir = new File(tlsDir, "engines-3");
+            File modulesDir = new File(tlsDir, "ossl-modules");
+            certsDir.mkdirs();
+            enginesDir.mkdirs();
+            modulesDir.mkdirs();
+
             currentStage = "Booting Node.js gateway...";
             ProcessBuilder pb = new ProcessBuilder(nodeBin.getAbsolutePath(), "dist/index.js");
             pb.directory(workingDir);
@@ -219,6 +227,12 @@ public class NodeService extends Service {
             env.put("ENCRYPTION_KEY", getOrCreateEncryptionKey());
             env.put("HOME", getFilesDir().getAbsolutePath());
             env.put("TMPDIR", cacheDir.getAbsolutePath());
+            env.put("SQLITE_TMPDIR", cacheDir.getAbsolutePath());
+            env.put("OPENSSL_CONF", new File(tlsDir, "openssl.cnf").getAbsolutePath());
+            env.put("SSL_CERT_FILE", new File(tlsDir, "cert.pem").getAbsolutePath());
+            env.put("SSL_CERT_DIR", certsDir.getAbsolutePath());
+            env.put("OPENSSL_ENGINES", enginesDir.getAbsolutePath());
+            env.put("OPENSSL_MODULES", modulesDir.getAbsolutePath());
             env.put("FREEAPI_DB_PATH", new File(getFilesDir(), "data/freeapi.db").getAbsolutePath());
             env.put("CLIENT_DIST", new File(getFilesDir(), "app/client/dist").getAbsolutePath());
             env.put("LD_LIBRARY_PATH", nativeDir);

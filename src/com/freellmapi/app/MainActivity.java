@@ -14,18 +14,21 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.TextView;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
 
 public class MainActivity extends Activity {
-    private static final String TARGET_URL = "http://127.0.0.1:3001";
+    private static final String TARGET_URL = "http://127.0.0.1:3001/";
     private WebView webView;
     private View loadingView;
     private TextView statusText;
+    private Button btnRetry;
     private Handler handler;
-    private boolean isServerReady = false;
+    private volatile boolean isServerReady = false;
+    private volatile boolean isPolling = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,20 +38,47 @@ public class MainActivity extends Activity {
         webView = findViewById(R.id.webview);
         loadingView = findViewById(R.id.loading_view);
         statusText = findViewById(R.id.status_text);
+        btnRetry = findViewById(R.id.btn_retry);
         handler = new Handler(Looper.getMainLooper());
 
+        btnRetry.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                btnRetry.setVisibility(View.GONE);
+                restartServer();
+            }
+        });
+
         setupWebView();
-        startServerService();
-        pollServerUntilReady();
+        startServerService(false);
+        startPolling();
     }
 
-    private void startServerService() {
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!isServerReady) {
+            startPolling();
+        }
+    }
+
+    private void startServerService(boolean restart) {
         Intent serviceIntent = new Intent(this, NodeService.class);
+        if (restart) {
+            serviceIntent.setAction(NodeService.ACTION_RESTART);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(serviceIntent);
         } else {
             startService(serviceIntent);
         }
+    }
+
+    private void restartServer() {
+        isServerReady = false;
+        statusText.setText("Restarting FreeLLMAPI Server...");
+        startServerService(true);
+        startPolling();
     }
 
     private void setupWebView() {
@@ -87,24 +117,30 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void pollServerUntilReady() {
+    private synchronized void startPolling() {
+        if (isPolling || isServerReady) return;
+        isPolling = true;
+
         new Thread(new Runnable() {
             @Override
             public void run() {
                 int attempts = 0;
-                while (!isServerReady && attempts < 60) {
+                while (!isServerReady && attempts < 90) {
                     attempts++;
                     try {
                         URL url = new URL(TARGET_URL);
                         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                        conn.setConnectTimeout(1000);
-                        conn.setReadTimeout(1000);
+                        conn.setConnectTimeout(1500);
+                        conn.setReadTimeout(1500);
                         conn.setRequestMethod("GET");
+                        conn.setInstanceFollowRedirects(true);
                         int code = conn.getResponseCode();
                         conn.disconnect();
 
-                        if (code == 200 || code == 401) {
+                        // Any HTTP response means the local server is listening and healthy
+                        if (code >= 200 && code < 500) {
                             isServerReady = true;
+                            isPolling = false;
                             handler.post(new Runnable() {
                                 @Override
                                 public void run() {
@@ -122,6 +158,9 @@ public class MainActivity extends Activity {
                             if (statusText != null) {
                                 statusText.setText("Starting FreeLLMAPI Server (" + currentAttempt + "s)...");
                             }
+                            if (currentAttempt >= 12 && btnRetry != null) {
+                                btnRetry.setVisibility(View.VISIBLE);
+                            }
                         }
                     });
 
@@ -129,6 +168,7 @@ public class MainActivity extends Activity {
                         Thread.sleep(1000);
                     } catch (InterruptedException ignored) {}
                 }
+                isPolling = false;
             }
         }).start();
     }

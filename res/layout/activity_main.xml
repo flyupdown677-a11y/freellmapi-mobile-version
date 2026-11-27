@@ -19,6 +19,7 @@
         android:padding="24dp">
 
         <ProgressBar
+            android:id="@+id/loading_progress"
             android:layout_width="56dp"
             android:layout_height="56dp"
             android:indeterminate="true" />
@@ -33,11 +34,24 @@
             android:textSize="16sp" />
 
         <TextView
+            android:id="@+id/sub_status_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="Initializing local AI gateway at http://localhost:3001"
             android:textColor="#888888"
             android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btn_retry"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Restart Server"
+            android:textColor="#FFFFFF"
+            android:background="#333333"
+            android:paddingLeft="24dp"
+            android:paddingRight="24dp"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

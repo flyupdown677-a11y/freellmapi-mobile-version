@@ -19,11 +19,14 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class NodeService extends Service {
+    public static final String ACTION_RESTART = "com.freellmapi.app.ACTION_RESTART";
     private static final String TAG = "FreeLLMAPI-Service";
     private static final String CHANNEL_ID = "freellmapi_service_channel";
     private static final int NOTIFICATION_ID = 3001;
@@ -31,7 +34,7 @@ public class NodeService extends Service {
     private PowerManager.WakeLock wakeLock;
     private Process nodeProcess;
     private Thread processThread;
-    private boolean isRunning = false;
+    private volatile boolean isRunning = false;
 
     @Override
     public void onCreate() {
@@ -43,7 +46,13 @@ public class NodeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!isRunning) {
+        if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
+            Log.i(TAG, "Restart action received, killing existing node process...");
+            killExistingNode();
+            isRunning = false;
+        }
+
+        if (!isRunning || nodeProcess == null) {
             isRunning = true;
             processThread = new Thread(new Runnable() {
                 @Override
@@ -53,12 +62,33 @@ public class NodeService extends Service {
                         startNodeServer();
                     } catch (Exception e) {
                         Log.e(TAG, "Failed to run Node server", e);
+                    } finally {
+                        isRunning = false;
                     }
                 }
             });
             processThread.start();
         }
         return START_STICKY;
+    }
+
+    private void killExistingNode() {
+        try {
+            if (nodeProcess != null) {
+                nodeProcess.destroy();
+                try {
+                    nodeProcess.destroyForcibly();
+                } catch (Throwable ignored) {}
+                nodeProcess = null;
+            }
+
+            // Also kill any orphaned libnode.so processes owned by this user
+            try {
+                Runtime.getRuntime().exec(new String[]{"pkill", "-9", "-f", "libnode.so"}).waitFor();
+            } catch (Throwable ignored) {}
+        } catch (Exception e) {
+            Log.w(TAG, "Error killing existing node process", e);
+        }
     }
 
     private void ensureAppAssetsExtracted() throws Exception {
@@ -124,6 +154,8 @@ public class NodeService extends Service {
 
     private void startNodeServer() {
         try {
+            killExistingNode();
+
             String nativeDir = getApplicationInfo().nativeLibraryDir;
             File nodeBin = new File(nativeDir, "libnode.so");
             if (!nodeBin.exists()) {
@@ -135,6 +167,9 @@ public class NodeService extends Service {
             File workingDir = new File(getFilesDir(), "app/server");
             ProcessBuilder pb = new ProcessBuilder(nodeBin.getAbsolutePath(), "dist/index.js");
             pb.directory(workingDir);
+
+            // CRITICAL FIX: Merge stderr into stdout so pipe buffers never fill up and deadlock!
+            pb.redirectErrorStream(true);
 
             Map<String, String> env = pb.environment();
             env.put("PORT", "3001");
@@ -149,21 +184,20 @@ public class NodeService extends Service {
 
             updateNotification("FreeLLMAPI running on http://127.0.0.1:3001");
 
+            // Continuously drain stdout and stderr (merged) in real time
             BufferedReader reader = new BufferedReader(new InputStreamReader(nodeProcess.getInputStream()));
             String line;
             while ((line = reader.readLine()) != null) {
                 Log.i(TAG, "[Node] " + line);
             }
 
-            BufferedReader errReader = new BufferedReader(new InputStreamReader(nodeProcess.getErrorStream()));
-            while ((line = errReader.readLine()) != null) {
-                Log.e(TAG, "[Node-Err] " + line);
-            }
-
             int exitCode = nodeProcess.waitFor();
             Log.i(TAG, "Node process exited with code " + exitCode);
         } catch (Exception e) {
             Log.e(TAG, "Error executing node process", e);
+        } finally {
+            isRunning = false;
+            nodeProcess = null;
         }
     }
 
@@ -204,7 +238,7 @@ public class NodeService extends Service {
             builder = new Notification.Builder(this);
         }
 
-        return builder.setContentTitle("FreeLLMAPI Gateway")
+        return builder.setContentTitle("FreeLLMAPI Mobile")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(pendingIntent)
@@ -221,9 +255,7 @@ public class NodeService extends Service {
 
     @Override
     public void onDestroy() {
-        if (nodeProcess != null) {
-            nodeProcess.destroy();
-        }
+        killExistingNode();
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }

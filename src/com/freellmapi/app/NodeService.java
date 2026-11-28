@@ -237,6 +237,12 @@ public class NodeService extends Service {
             env.put("CLIENT_DIST", new File(getFilesDir(), "app/client/dist").getAbsolutePath());
             env.put("LD_LIBRARY_PATH", nativeDir);
             env.put("PATH", nativeDir + ":/system/bin");
+            env.put("SHELL", "/system/bin/sh");
+            // Strip Termux/host-app LD_PRELOAD hooks - they intercept exec() and cause Node.js to stall
+            env.remove("LD_PRELOAD");
+            env.remove("LD_PRELOAD_PATH");
+            env.remove("TERMUX_VERSION");
+            env.remove("TERMUX_APP__PACKAGE_NAME");
 
             Log.i(TAG, "Spawning node process: " + nodeBin.getAbsolutePath() + " in " + workingDir.getAbsolutePath());
             nodeProcess = pb.start();
